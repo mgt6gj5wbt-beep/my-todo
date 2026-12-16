@@ -37,6 +37,7 @@ button{background:none;border:0;padding:0;cursor:pointer}
   .app{grid-template-columns:minmax(0,1fr);gap:12px;padding:12px 12px 80px}
   .left{display:contents}
   .catcard{order:3}
+  .synccard{order:4}
 }
 </style>
 </head>
@@ -108,6 +109,11 @@ button{background:none;border:0;padding:0;cursor:pointer}
     <div class="chips" id="cats"></div>
     <p class="hint">카테고리를 누르면 이름과 색을 바꿀 수 있어요.</p>
   </section>
+  <section class="card synccard" id="synccard" hidden>
+    <span class="sdot" id="sdot"></span>
+    <div class="st" id="sstat"></div>
+    <button class="linkbtn" id="sbtn"></button>
+  </section>
 </aside>
 
 <!-- ================= 오른쪽 : 선택한 날짜의 할 일 ================= -->
@@ -159,7 +165,14 @@ li.done .tx{color:var(--sub)}
 .sheet{background:var(--card);border-radius:18px;padding:22px;width:min(360px,100%);display:grid;gap:10px}
 .sheet h3{margin:0 0 4px;font-size:17px}
 .lbl{font-size:13px;color:var(--sub);margin:4px 0 0}
-#cname{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:10px 12px;font-size:16px}
+#cname,.field{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:10px 12px;font-size:16px;width:100%}
+.synccard{display:flex;align-items:center;gap:10px;padding:14px 18px}
+.synccard .st{flex:1;font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+.synccard .st b{display:block;color:var(--ink);font-weight:600;font-size:14px}
+.sdot{width:8px;height:8px;border-radius:50%;background:var(--line);flex:none}
+.sdot.ok{background:#7f9a7a}.sdot.busy{background:#b39a6b}.sdot.err{background:#b0544a}
+.msg{margin:0;font-size:13px;color:var(--sub)}
+.msg.err{color:#b0544a}
 .sw{display:flex;flex-wrap:wrap;gap:10px}
 .sw label{width:34px;height:34px;border-radius:50%;cursor:pointer;display:grid;place-items:center}
 .sw input{position:absolute;opacity:0;pointer-events:none}
@@ -176,6 +189,7 @@ li.done .tx{color:var(--sub)}
 
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,calc(100% + 40px));visibility:hidden;background:var(--ink);color:var(--card);border-radius:12px;padding:4px 6px 4px 16px;display:flex;align-items:center;gap:8px;font-size:14px;transition:transform .2s;max-width:calc(100% - 24px);z-index:20}
 .toast.on{transform:translate(-50%,0);visibility:visible}
+#tmsg{white-space:nowrap}
 .toast button{color:inherit;font-weight:700;min-height:36px;padding:0 10px;opacity:.85}
 </style>
 <div class="modal" id="modal" hidden>
@@ -215,8 +229,27 @@ li.done .tx{color:var(--sub)}
     <div class="row"><span class="sp"></span><button type="button" class="btn ghost" id="pcancel">취소</button></div>
   </div>
 </div>
+<div class="modal" id="lmodal" hidden>
+  <form class="sheet" id="lform">
+    <h3>PC · 폰 연동</h3>
+    <p class="msg">PC와 폰에서 같은 이메일로 로그인하면 할 일이 함께 보여요.</p>
+    <label class="lbl" for="lemail">이메일</label>
+    <input class="field" id="lemail" type="email" autocomplete="email" required>
+    <label class="lbl" for="lpw">비밀번호 (6자 이상)</label>
+    <input class="field" id="lpw" type="password" autocomplete="current-password" minlength="6" required>
+    <p class="msg" id="lmsg" hidden></p>
+    <div class="row">
+      <button type="button" class="btn ghost" id="lsignup">처음이에요 (가입)</button>
+      <span class="sp"></span>
+      <button type="button" class="btn ghost" id="lcancel">취소</button>
+      <button type="submit" class="btn" id="lgo">로그인</button>
+    </div>
+  </form>
+</div>
 <div class="toast" id="toast" role="status"><span id="tmsg"></span><button id="undo">되돌리기</button></div>
 
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script>
 {
 /* ---------- 설정 ---------- */
@@ -245,7 +278,10 @@ function load() {
     { id: 'c3', name: '운동', color: COLORS[1] }
   ], tasks: [] };
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+  markDirty();   // 연동 중이면 잠시 뒤 클라우드에도 저장
+}
 
 let data = load();
 let sel = ymd(new Date());                       // 선택한 날짜
@@ -470,10 +506,11 @@ $('#pnext').addEventListener('click', () => { pview.setMonth(pview.getMonth() + 
 $('#pcancel').addEventListener('click', closeMove);
 $('#dmodal').addEventListener('click', e => { if (e.target === $('#dmodal')) closeMove(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#dmodal').hidden) closeMove(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#lmodal').hidden) $('#lmodal').hidden = true; });
 
 /* ---------- 알림 + 되돌리기 ---------- */
-function toast(msg) {
-  $('#tmsg').textContent = msg; $('#toast').classList.add('on');
+function toast(msg, canUndo = true) {
+  $('#tmsg').textContent = msg; $('#undo').hidden = !canUndo; $('#toast').classList.add('on');
   clearTimeout(tTimer);
   tTimer = setTimeout(() => { $('#toast').classList.remove('on'); undoSnap = null; }, 5000);
 }
@@ -504,6 +541,121 @@ dmemo.addEventListener('input', () => {
   if (dmemo.value.trim()) data.dayMemo[sel] = dmemo.value; else delete data.dayMemo[sel];
   saveSoon($('#dmemosaved'));
 });
+
+/* ==========================================================
+   PC · 폰 연동 (Supabase)
+   - 로그인하면 할 일 전체를 클라우드에 저장하고, 다른 기기에서 불러와요.
+   - 인터넷이 없을 때는 이 기기에 저장해 두었다가 나중에 올려요.
+   ========================================================== */
+const CFG = window.TODO_CONFIG || {};
+const sb = (window.supabase && CFG.SUPABASE_URL && CFG.SUPABASE_KEY)
+  ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY) : null;
+const DIRTY = KEY + '-dirty', SYNCED = KEY + '-synced';
+let user = null, pushTimer = null, pushing = false, signup = false;
+
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+
+function setStatus(kind, title, sub) {
+  $('#synccard').hidden = !sb;
+  $('#sdot').className = 'sdot ' + (kind || '');
+  $('#sstat').innerHTML = `<b>${esc(title)}</b>${sub ? esc(sub) : ''}`;
+  $('#sbtn').textContent = user ? '로그아웃' : '로그인';
+}
+function markDirty() {
+  if (!user) return;
+  lsSet(DIRTY, '1');
+  clearTimeout(pushTimer); pushTimer = setTimeout(push, 800);
+}
+async function push() {
+  if (!sb || !user || pushing) return;
+  pushing = true; setStatus('busy', '저장 중…', user.email);
+  const now = new Date().toISOString();
+  const { error } = await sb.from('todo_data').upsert({ user_id: user.id, data, updated_at: now });
+  pushing = false;
+  if (error) { setStatus('err', '클라우드에 저장하지 못했어요', '이 기기에는 저장돼 있어요. 잠시 뒤 다시 시도해요.'); clearTimeout(pushTimer); pushTimer = setTimeout(push, 15000); return; }
+  lsSet(DIRTY, null); lsSet(SYNCED, now);
+  setStatus('ok', '연동됨', user.email);
+}
+function valid(d) { return d && Array.isArray(d.cats) && Array.isArray(d.tasks); }
+// 처음 로그인할 때 : 이 기기 것과 클라우드 것을 합쳐요 (같은 항목은 클라우드 우선)
+function merge(cloud, local) {
+  const byId = (a, b) => { const m = new Map(); for (const x of b || []) m.set(x.id, x); for (const x of a || []) m.set(x.id, x); return [...m.values()]; };
+  return { cats: byId(cloud.cats, local.cats), tasks: byId(cloud.tasks, local.tasks),
+           memo: cloud.memo || local.memo || '', dayMemo: { ...(local.dayMemo || {}), ...(cloud.dayMemo || {}) } };
+}
+function applyData(d) {
+  data = d;
+  try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+  render();
+  if (document.activeElement !== memo) { memo.value = data.memo || ''; fit(memo); }
+}
+// 클라우드에서 최신 내용 가져오기
+async function pull(mode) {
+  if (!sb || !user) return;
+  const a = document.activeElement;
+  if (mode === 'check' && (lsGet(DIRTY) || pushing || (a && a.matches('input,textarea')))) return;
+  const { data: row, error } = await sb.from('todo_data').select('data,updated_at').eq('user_id', user.id).maybeSingle();
+  if (error) { setStatus('err', '연결이 안 돼요', '이 기기에 저장하고 있어요.'); return; }
+  if (!row || !valid(row.data)) { lsSet(DIRTY, '1'); return push(); }          // 클라우드가 비어 있으면 올리기
+  if (mode === 'login') { applyData(merge(row.data, data)); lsSet(DIRTY, '1'); return push(); }
+  if (mode === 'start' && lsGet(DIRTY)) return push();                           // 인터넷 없을 때 바꾼 게 있으면 올리기
+  if (row.updated_at !== lsGet(SYNCED)) { applyData(row.data); lsSet(SYNCED, row.updated_at); }
+  setStatus('ok', '연동됨', user.email);
+}
+
+/* 로그인 창 */
+function openLogin() {
+  signup = false; $('#lmsg').hidden = true; $('#lgo').textContent = '로그인'; $('#lsignup').textContent = '처음이에요 (가입)';
+  $('#lmodal').hidden = false; $('#lemail').focus();
+}
+function closeLogin() { $('#lmodal').hidden = true; $('#lpw').value = ''; }
+function lmsg(t, err) { const m = $('#lmsg'); m.textContent = t; m.className = 'msg' + (err ? ' err' : ''); m.hidden = false; }
+const KO = e => {
+  const t = (e && e.message || '').toLowerCase();
+  if (t.includes('invalid login')) return '이메일이나 비밀번호가 맞지 않아요.';
+  if (t.includes('already registered') || t.includes('already been registered')) return '이미 가입된 이메일이에요. 로그인을 눌러 주세요.';
+  if (t.includes('not confirmed')) return '이메일 확인이 아직 안 됐어요. Supabase 설정에서 Confirm email을 꺼 주세요.';
+  if (t.includes('password')) return '비밀번호는 6자 이상이어야 해요.';
+  if (t.includes('fetch') || t.includes('network')) return '인터넷 연결을 확인해 주세요.';
+  return '문제가 생겼어요: ' + (e && e.message || '');
+};
+$('#lsignup').addEventListener('click', () => {
+  signup = !signup;
+  $('#lgo').textContent = signup ? '가입하기' : '로그인';
+  $('#lsignup').textContent = signup ? '이미 가입했어요' : '처음이에요 (가입)';
+  $('#lmsg').hidden = true;
+});
+$('#lcancel').addEventListener('click', closeLogin);
+$('#lmodal').addEventListener('click', e => { if (e.target === $('#lmodal')) closeLogin(); });
+$('#lform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const email = $('#lemail').value.trim(), password = $('#lpw').value;
+  $('#lgo').disabled = true; lmsg(signup ? '가입하는 중…' : '로그인하는 중…');
+  const res = signup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+  $('#lgo').disabled = false;
+  if (res.error) return lmsg(KO(res.error), true);
+  if (!res.data.session) return lmsg('확인 메일을 보냈어요. 메일의 링크를 누른 다음 여기서 로그인해 주세요.');
+  user = res.data.session.user; closeLogin();
+  await pull('login'); toast('연동을 시작했어요', false);
+});
+$('#sbtn').addEventListener('click', async () => {
+  if (!user) return openLogin();
+  await sb.auth.signOut(); user = null; lsSet(DIRTY, null); lsSet(SYNCED, null);
+  setStatus('', '로그아웃했어요', '이 기기에 저장된 내용은 그대로 있어요.');
+});
+
+/* 시작할 때 : 로그인돼 있으면 최신 내용 불러오기 */
+if (sb) {
+  setStatus('', '이 기기에만 저장 중', '로그인하면 PC와 폰이 연동돼요.');
+  sb.auth.getSession().then(({ data: d }) => {
+    if (d && d.session) { user = d.session.user; setStatus('busy', '불러오는 중…', user.email); pull('start'); }
+  });
+  // 앱으로 다시 돌아오면, 그리고 1분마다 다른 기기에서 바꾼 내용 확인
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull('check'); });
+  setInterval(() => { if (document.visibilityState === 'visible') pull('check'); }, 60000);
+  window.addEventListener('online', () => { if (lsGet(DIRTY)) push(); else pull('check'); });
+}
 
 /* ---------- 앱 설치 + 오프라인 (인터넷 주소로 열었을 때만 작동) ---------- */
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
